@@ -11,7 +11,8 @@
     "test:ref": "node --experimental-test-module-mocks --no-warnings --import ./test/alias-loader.mjs --test test/share-ref.test.mjs test/resolve-ref.test.mjs",
     "test:relay": "node --experimental-test-module-mocks --no-warnings --import ./test/alias-loader.mjs --test test/relay-env.test.mjs",
     "test:relay-addresses": "node --experimental-test-module-mocks --no-warnings --import ./test/alias-loader.mjs --test test/relay-addresses.test.mjs",
-    "test:claim": "node --experimental-test-module-mocks --no-warnings --import ./test/alias-loader.mjs --test test/claim-chunking.test.mjs test/claim-rpc.test.mjs"
+    "test:claim": "node --experimental-test-module-mocks --no-warnings --import ./test/alias-loader.mjs --test test/claim-chunking.test.mjs test/claim-rpc.test.mjs",
+    "test:feed": "node --experimental-test-module-mocks --no-warnings --import ./test/alias-loader.mjs --test test/feed.test.mjs"
   },
   "dependencies": {
     "@coinbase/onchainkit": "^0.38.0",
