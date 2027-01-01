@@ -89,7 +89,7 @@ const RESOURCE: PaidResource = {
 
 // Settled only when handle() answers 2xx: a 4xx costs the caller nothing.
 export async function GET(request: NextRequest) {
-  return withPayment(request, '$0.05', RESOURCE, () => handle(request))
+  return withPayment(request, '$0.01', RESOURCE, () => handle(request))
 }
 
 async function handle(request: NextRequest) {
@@ -119,10 +119,10 @@ async function handle(request: NextRequest) {
     const seedResult = seedResults[i]
 
     if (stateResult.status === 'failure') {
-      return { marketAddress, error: stateResult.error?.message ?? 'failed to read market state' }
+      return { marketAddress, error: 'failed to read market state' }
     }
     if (seedResult.status === 'failure') {
-      return { marketAddress, error: seedResult.error?.message ?? 'failed to read protocol seed' }
+      return { marketAddress, error: 'failed to read protocol seed' }
     }
 
     const [gameId, z, gPool, lePool, tPool, isOpen, isSettled] = stateResult.result
@@ -160,7 +160,8 @@ async function handle(request: NextRequest) {
   return NextResponse.json({
     markets,
     relay: {
-      note: 'Place bets via POST /api/bet — see AGENTS.md for the full relay guide.',
+      note: 'Place bets via POST /api/bet — see AGENTS.md for the full relay guide. The feed, quote and status endpoints are free.',
+      feedEndpoint: 'GET /api/feed',
       quoteEndpoint: 'GET /api/bet/quote',
       statusEndpoint: 'GET /api/bet/status',
       claimEndpoint: 'POST /api/claim',

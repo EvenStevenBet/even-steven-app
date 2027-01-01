@@ -4,16 +4,14 @@ import { serverPublicClient } from '@/lib/server-client'
 import { marketAbi, factoryAbi } from '@/lib/contracts'
 import { FACTORY_ADDRESS, APP_URL } from '@/lib/chain'
 import { clientIp } from '@/lib/abuse'
-import { consumeFeedLimit, FEED_RATE_LIMIT_PER_MINUTE } from '@/lib/feed-limit'
+import { CORS, rateLimitFree, rpcError } from '@/lib/free-limit'
+import { ttlCache } from '@/lib/ttl-cache'
 import { closeTimes, feedMarkets, type FeedInput } from '@/lib/feed'
 
 export const dynamic = 'force-dynamic'
 
 const SCHEDULE_CSV = 'https://raw.githubusercontent.com/EvenStevenBet/even-steven/main/data/markets.csv'
-const TTL_MS = 30_000
-const CORS = { 'Access-Control-Allow-Origin': '*' }
-
-let cached: { at: number; body: { markets: ReturnType<typeof feedMarkets>; updatedAt: string } } | null = null
+const cache = ttlCache<Awaited<ReturnType<typeof load>>>(60_000)
 
 async function schedule(): Promise<Map<string, string>> {
   try {
@@ -31,40 +29,34 @@ async function load() {
   const open = await serverPublicClient.readContract({
     address: FACTORY_ADDRESS, abi: factoryAbi, functionName: 'getOpenMarkets',
   })
-  const [states, seeds, times] = await Promise.all([
-    serverPublicClient.multicall({
-      contracts: open.map(address => ({ address, abi: marketAbi, functionName: 'getMarketState' }) as const),
+  // One refresh is two RPC requests: getOpenMarkets, then a single multicall.
+  const [reads, times] = await Promise.all([
+    open.length === 0 ? [] : serverPublicClient.multicall({
+      contracts: open.flatMap(address => [
+        { address, abi: marketAbi, functionName: 'getMarketState' } as const,
+        { address, abi: marketAbi, functionName: 'protocolSeedTotal' } as const,
+      ]),
       allowFailure: false,
-    }),
-    serverPublicClient.multicall({
-      contracts: open.map(address => ({ address, abi: marketAbi, functionName: 'protocolSeedTotal' }) as const),
-      allowFailure: false,
+      batchSize: 0, // never split into several requests
     }),
     schedule(),
   ])
   const inputs: FeedInput[] = open.map((address, i) => {
-    const [gameId, z, greaterPool, lessEqualPool, , isOpen] = states[i]
-    return { address, gameId, z, greaterPool, lessEqualPool, isOpen, protocolSeedTotal: seeds[i] }
+    const [gameId, z, greaterPool, lessEqualPool, , isOpen] = reads[2 * i] as readonly [string, bigint, bigint, bigint, bigint, boolean, boolean]
+    return { address, gameId, z, greaterPool, lessEqualPool, isOpen, protocolSeedTotal: reads[2 * i + 1] as bigint }
   })
   return { markets: feedMarkets(inputs, times, APP_URL), updatedAt: new Date().toISOString() }
 }
 
 export async function GET(request: NextRequest) {
-  const limit = await consumeFeedLimit(clientIp(request))
-  if (limit.limited) {
-    return NextResponse.json(
-      { error: 'RateLimited', message: `more than ${FEED_RATE_LIMIT_PER_MINUTE} requests per minute from this IP` },
-      { status: 429, headers: { ...CORS, 'Retry-After': String(limit.retryAfterSeconds) } },
-    )
-  }
+  const limited = await rateLimitFree('feed', clientIp(request))
+  if (limited) return limited
   try {
-    if (!cached || Date.now() - cached.at > TTL_MS) cached = { at: Date.now(), body: await load() }
+    const { value, maxAgeSeconds } = await cache('feed', load)
+    return NextResponse.json(value, {
+      headers: { ...CORS, 'Cache-Control': `public, max-age=0, s-maxage=${maxAgeSeconds}` },
+    })
   } catch (err) {
-    // viem errors carry the RPC URL, key included: log the short message only.
-    console.error('[api/feed] chain read failed', (err as { shortMessage?: string }).shortMessage ?? 'unknown error')
-    return NextResponse.json({ error: 'RpcError', message: 'could not read the chain; try again shortly' }, { status: 503, headers: CORS })
+    return rpcError('feed', err)
   }
-  return NextResponse.json(cached.body, {
-    headers: { ...CORS, 'Cache-Control': 'public, s-maxage=30, stale-while-revalidate=30' },
-  })
 }
