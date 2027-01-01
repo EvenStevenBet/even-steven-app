@@ -1,50 +1,33 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { isAddress } from 'viem'
+import { BaseError, ContractFunctionRevertedError, ContractFunctionZeroDataError, isAddress } from 'viem'
 import { serverPublicClient } from '@/lib/server-client'
 import { marketAbi } from '@/lib/contracts'
 import { formatZDisplay } from '@/lib/format'
-import { withPayment, type PaidResource } from '@/lib/x402-server'
+import { clientIp } from '@/lib/abuse'
+import { CORS, rateLimitFree, rpcError } from '@/lib/free-limit'
 
 export const dynamic = 'force-dynamic'
 
-const RESOURCE: PaidResource = {
-  description:
-    "A bettor's Even Steven positions on one market: stakes that pay even money at liquidity, the early line each bet locked, and claim status, with the flat 2% fee on stake already paid upfront.",
-  inputSchema: {
-    queryParams: {
-      marketAddress: 'Market contract address',
-      bettor: 'Bettor wallet address',
-    },
-  },
-  outputSchema: {
-    type: 'object',
-    properties: {
-      marketAddress: { type: 'string' },
-      bettor: { type: 'string' },
-      bets: {
-        type: 'array',
-        items: {
-          type: 'object',
-          properties: {
-            betId: { type: 'string' },
-            side: { type: 'string', enum: ['home', 'away'] },
-            greaterThan: { type: 'boolean' },
-            stake: { type: 'string', description: 'USDC 6-decimals, excluding the upfront fee' },
-            lockedZ: { type: 'string', description: 'Line locked at placement, 4-decimal fixed point' },
-            lockedZDisplay: { type: 'string' },
-            claimed: { type: 'boolean' },
-            error: { type: 'string' },
-          },
-        },
-      },
-    },
-  },
+const MAX_BETS = 100
+const HEADERS = { ...CORS, 'Cache-Control': 'no-store' }
+
+// Free and never cached: a stale answer right after a bet would read as "no bet"
+// and invite the caller to bet a second time.
+export async function GET(request: NextRequest) {
+  const limited = await rateLimitFree('status', clientIp(request))
+  if (limited) return limited
+  try {
+    return await handle(request)
+  } catch (err) {
+    // No code, or no getBetsByAddress, at that address: the caller's mistake.
+    const notAMarket = err instanceof BaseError && err.walk(e =>
+      e instanceof ContractFunctionZeroDataError || e instanceof ContractFunctionRevertedError) !== null
+    if (notAMarket) return fail(404, 'marketAddress is not an Even Steven market')
+    return rpcError('status', err)
+  }
 }
 
-// Settled only when handle() answers 2xx: a 4xx costs the caller nothing.
-export async function GET(request: NextRequest) {
-  return withPayment(request, '$0.01', RESOURCE, () => handle(request))
-}
+const fail = (status: number, error: string) => NextResponse.json({ error }, { status, headers: HEADERS })
 
 async function handle(request: NextRequest) {
   const { searchParams } = new URL(request.url)
@@ -52,10 +35,10 @@ async function handle(request: NextRequest) {
   const bettorParam = searchParams.get('bettor')
 
   if (!marketAddressParam || !isAddress(marketAddressParam)) {
-    return NextResponse.json({ error: 'marketAddress is required and must be a valid address' }, { status: 400 })
+    return fail(400, 'marketAddress is required and must be a valid address')
   }
   if (!bettorParam || !isAddress(bettorParam)) {
-    return NextResponse.json({ error: 'bettor is required and must be a valid address' }, { status: 400 })
+    return fail(400, 'bettor is required and must be a valid address')
   }
 
   const marketAddress = marketAddressParam
@@ -68,8 +51,11 @@ async function handle(request: NextRequest) {
     args: [bettor],
   })
 
+  // Anyone can name any contract here, so bound the work: the newest MAX_BETS only.
+  const shown = betIds.slice(-MAX_BETS)
+
   const betResults = await serverPublicClient.multicall({
-    contracts: betIds.map(betId => ({
+    contracts: shown.map(betId => ({
       address: marketAddress,
       abi: marketAbi,
       functionName: 'getBet' as const,
@@ -78,10 +64,10 @@ async function handle(request: NextRequest) {
     allowFailure: true,
   })
 
-  const bets = betIds.map((betId, i) => {
+  const bets = shown.map((betId, i) => {
     const result = betResults[i]
     if (result.status === 'failure') {
-      return { betId: betId.toString(), error: result.error?.message ?? 'failed to read bet' }
+      return { betId: betId.toString(), error: 'failed to read bet' }
     }
     const bet = result.result
     return {
@@ -98,6 +84,7 @@ async function handle(request: NextRequest) {
   return NextResponse.json({
     marketAddress,
     bettor,
+    totalBets: betIds.length,
     bets,
-  })
+  }, { headers: HEADERS })
 }
